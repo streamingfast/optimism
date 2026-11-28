@@ -9,6 +9,26 @@ The `sf-release.yml` workflow publishes the top-most version section here as the
 GitHub release notes (via `sfreleaser changelog extract-section`), so keep the
 most recent release at the top.
 
+## op-reth-v2.9.0-fh3.1-1
+
+Picks up the Firehose staged-sync finality fix from `streamingfast/reth`.
+
+### Changed
+
+* Reth now comes from `streamingfast/reth` `op-reth-v2.9.0-fh3.1-1`, pinned by commit. Nothing else
+  changes: upstream op-reth stays at `v2.9.0`.
+* Releases are now drafted and published from `CHANGELOG.sf.md` by `sf-draft-release.yml` and
+  `sf-publish-release.yml` (`sfreleaser` with `kind: application`). `sf-release.yml` now only
+  uploads the `op-reth` binary to that release instead of creating it.
+
+### Fixed
+
+* Blocks replayed by staged sync (the pipeline Execution stage) now advertise the node's finalized
+  head as the Firehose LIB, or the block itself when it is at or below the finalized block. Before,
+  every replayed block advertised itself as final. On OP Stack the pipeline backfills up to the
+  unsafe head, so a reader more than 32 blocks behind reported unsafe, reorgable blocks as final
+  (streamingfast/reth#112, port of streamingfast/reth#110).
+
 ## op-reth-v2.9.0-fh3.1
 
 Bumps the SF op-reth fork to upstream `op-reth/v2.9.0` (50 upstream commits on top of
