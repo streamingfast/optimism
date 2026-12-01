@@ -9,6 +9,25 @@ The `sf-release.yml` workflow publishes the top-most version section here as the
 GitHub release notes (via `sfreleaser changelog extract-section`), so keep the
 most recent release at the top.
 
+## op-reth-v2.11.0-fh3.1
+
+Bumps the SF op-reth fork to upstream `op-reth/v2.11.0` (59 upstream commits on top of
+`op-reth/v2.10.0`).
+
+### Changed
+
+* Merged upstream `op-reth/v2.11.0`, which moves reth to ethereum-optimism/reth `op-v2.8.1-0`
+  (reth v2.8.1), enforces `--ws.origins`, applies `--txpool.minimum-priority-fee` to legacy and
+  EIP-2930 transactions, removes the built-in `--chain` specs for Boba and Celo, evicts expired
+  conditional transactions and stops reporting a valid payload as invalid when computing the
+  Isthmus withdrawals root fails. No fork time changes for OP Mainnet or Unichain; Lagoon stays
+  scheduled for 2027-01-11 16:00:01 UTC.
+* Reth now comes from `streamingfast/reth` `op-reth-v2.11.0-fh3.1`, which merges `op-v2.8.1-0` into
+  `release/optimism-2.x`. `alloy-evm` stays on `streamingfast/evm` `v0.39.0-sf` and
+  `firehose-tracer` on 5.5.1.
+* The Firehose engine validator follows reth v2.8's validator changes. It does not take reth's new
+  prewarm result reuse, which the OP EVM config never enables.
+
 ## op-reth-v2.10.0-fh3.1
 
 Bumps the SF op-reth fork to upstream `op-reth/v2.10.0` (152 upstream commits on top of
