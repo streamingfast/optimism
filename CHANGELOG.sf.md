@@ -28,6 +28,13 @@ Bumps the SF op-reth fork to upstream `op-reth/v2.11.0` (59 upstream commits on 
 * The Firehose engine validator follows reth v2.8's validator changes. It does not take reth's new
   prewarm result reuse, which the OP EVM config never enables.
 
+### Fixed
+
+* Includes the Firehose staged-sync finality fix from `op-reth-v2.9.0-fh3.1-1`
+  (streamingfast/reth#112): blocks replayed by staged sync advertise the node's finalized head as
+  the Firehose LIB, or the block itself when it is at or below the finalized block, instead of
+  always advertising themselves as final.
+
 ## op-reth-v2.10.0-fh3.1
 
 Bumps the SF op-reth fork to upstream `op-reth/v2.10.0` (152 upstream commits on top of
@@ -47,6 +54,26 @@ Bumps the SF op-reth fork to upstream `op-reth/v2.10.0` (152 upstream commits on
 * `ACTIVATIONS.md` records the Lagoon activation time. The Lagoon items it lists (post-exec
   transaction without a call or receipt, sender `GasRefund` without the operator fee part) are
   unchanged by this release and reach the Firehose output from that date.
+
+## op-reth-v2.9.0-fh3.1-1
+
+Picks up the Firehose staged-sync finality fix from `streamingfast/reth`.
+
+### Changed
+
+* Reth now comes from `streamingfast/reth` `op-reth-v2.9.0-fh3.1-1`, pinned by commit. Nothing else
+  changes: upstream op-reth stays at `v2.9.0`.
+* Releases are now drafted and published from `CHANGELOG.sf.md` by `sf-draft-release.yml` and
+  `sf-publish-release.yml` (`sfreleaser` with `kind: application`). `sf-release.yml` now only
+  uploads the `op-reth` binary to that release instead of creating it.
+
+### Fixed
+
+* Blocks replayed by staged sync (the pipeline Execution stage) now advertise the node's finalized
+  head as the Firehose LIB, or the block itself when it is at or below the finalized block. Before,
+  every replayed block advertised itself as final. On OP Stack the pipeline backfills up to the
+  unsafe head, so a reader more than 32 blocks behind reported unsafe, reorgable blocks as final
+  (streamingfast/reth#112, port of streamingfast/reth#110).
 
 ## op-reth-v2.9.0-fh3.1
 
