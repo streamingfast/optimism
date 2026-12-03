@@ -10,6 +10,7 @@ use strum::{EnumMessage, IntoEnumIterator};
 use strum_macros::{Display, EnumIter};
 
 use crate::{
+    config::ProofProviderKind,
     proving::{PROOF_REQUEST_KINDS, PROOF_REQUEST_STATES, ProofRequestCounts},
     tx_sender::PUBLISH_ERROR_REASONS,
 };
@@ -45,10 +46,11 @@ pub enum ProposerGauge {
         message = "Spendable prover-network balance in PROVE; NaN when unavailable"
     )]
     ProveBalance,
-    /// Minimum defense deadline minus L1 time; positive infinity with no outstanding defense.
+    /// Minimum defense deadline minus L1 time across challenged games with an owned creator;
+    /// positive infinity with no outstanding defense.
     #[strum(
         serialize = "op_zk_proposer_defense_deadline_remaining_seconds",
-        message = "Minimum outstanding defense time in seconds; +Inf with no defense, NaN when unavailable"
+        message = "Minimum outstanding defense time in seconds for games with an owned creator; +Inf with no defense, NaN when unavailable"
     )]
     DefenseDeadlineRemainingSeconds,
     // Proposer metrics
@@ -239,11 +241,11 @@ pub enum ProposerGauge {
         message = "Total number of SP1 network API call timeouts"
     )]
     NetworkCallTimeout,
-    /// Total number of challenged games skipped because their prestate is
-    /// unknown (artifacts not loadable) or poisoned.
+    /// Total number of challenged games with an owned creator skipped because
+    /// their prestate is unknown (artifacts not loadable) or poisoned.
     #[strum(
         serialize = "op_zk_proposer_unknown_prestate_challenged",
-        message = "Total number of challenged games with an unknown or poisoned prestate"
+        message = "Total number of challenged games with an owned creator and an unknown or poisoned prestate"
     )]
     UnknownPrestateChallenged,
     /// Total number of prestates that failed vkey verification (prestate
@@ -303,11 +305,12 @@ const TX_FEES: &str = "op_zk_proposer_tx_fees_gwei_total";
 const TX_SEND_OUTCOMES: [&str; 3] = ["confirmed", "reverted", "failed"];
 
 /// Registers metrics after installing the recorder, without treating unread balances as zero.
-pub fn register_metrics(network: bool) {
+pub fn register_metrics(provider: ProofProviderKind) {
+    let prove_balance = provider.has_prove_balance();
     ProposerGauge::register_all();
     for metric in ProposerGauge::iter() {
         let initial = match metric {
-            ProposerGauge::ProveBalance if !network => continue,
+            ProposerGauge::ProveBalance if !prove_balance => continue,
             ProposerGauge::SignerBalanceEth |
             ProposerGauge::SignerNonce |
             ProposerGauge::SignerPendingNonce |
@@ -326,7 +329,7 @@ pub fn register_metrics(network: bool) {
     }
     describe_gauge!(
         PROOF_REQUESTS,
-        "SPN proof requests of games being proven, by request kind and state"
+        "Proof requests of games being proven, by request kind and state"
     );
     record_proof_requests(&ProofRequestCounts::new());
     describe_counter!(TX_SENDS, "L1 sends by outcome: confirmed, reverted or failed (no receipt)");
@@ -397,4 +400,31 @@ pub(crate) fn record_tx_fee_bump() {
 /// Converts an 18-decimal ETH or PROVE balance to whole tokens.
 pub(crate) fn token_balance(balance: U256) -> f64 {
     f64::from(balance) / 1e18
+}
+
+#[cfg(test)]
+mod tests {
+    use metrics_exporter_prometheus::PrometheusBuilder;
+
+    use super::*;
+
+    #[test]
+    fn local_cuda_registers_no_prove_balance() {
+        for (provider, registered) in [
+            (ProofProviderKind::Network, true),
+            (ProofProviderKind::Mock, false),
+            (ProofProviderKind::LocalCuda, false),
+        ] {
+            let recorder = PrometheusBuilder::new().build_recorder();
+            let _guard = metrics::set_default_local_recorder(&recorder);
+            register_metrics(provider);
+            let rendered = recorder.handle().render();
+            assert_eq!(
+                rendered.contains("op_zk_proposer_prove_balance NaN"),
+                registered,
+                "{provider:?}"
+            );
+            assert!(rendered.contains("op_zk_proposer_signer_balance_eth NaN"), "{provider:?}");
+        }
+    }
 }

@@ -9,6 +9,52 @@ The `sf-release.yml` workflow publishes the top-most version section here as the
 GitHub release notes (via `sfreleaser changelog extract-section`), so keep the
 most recent release at the top.
 
+## op-reth-v2.11.0-fh3.1
+
+Bumps the SF op-reth fork to upstream `op-reth/v2.11.0` (59 upstream commits on top of
+`op-reth/v2.10.0`).
+
+### Changed
+
+* Merged upstream `op-reth/v2.11.0`, which moves reth to ethereum-optimism/reth `op-v2.8.1-0`
+  (reth v2.8.1), enforces `--ws.origins`, applies `--txpool.minimum-priority-fee` to legacy and
+  EIP-2930 transactions, removes the built-in `--chain` specs for Boba and Celo, evicts expired
+  conditional transactions and stops reporting a valid payload as invalid when computing the
+  Isthmus withdrawals root fails. No fork time changes for OP Mainnet or Unichain; Lagoon stays
+  scheduled for 2027-01-11 16:00:01 UTC.
+* Reth now comes from `streamingfast/reth` `op-reth-v2.11.0-fh3.1`, which merges `op-v2.8.1-0` into
+  `release/optimism-2.x`. `alloy-evm` stays on `streamingfast/evm` `v0.39.0-sf` and
+  `firehose-tracer` on 5.5.1.
+* The Firehose engine validator follows reth v2.8's validator changes. It does not take reth's new
+  prewarm result reuse, which the OP EVM config never enables.
+
+### Fixed
+
+* Includes the Firehose staged-sync finality fix from `op-reth-v2.9.0-fh3.1-1`
+  (streamingfast/reth#112): blocks replayed by staged sync advertise the node's finalized head as
+  the Firehose LIB, or the block itself when it is at or below the finalized block, instead of
+  always advertising themselves as final.
+
+## op-reth-v2.10.0-fh3.1
+
+Bumps the SF op-reth fork to upstream `op-reth/v2.10.0` (152 upstream commits on top of
+`op-reth/v2.9.0`).
+
+### Changed
+
+* Merged upstream `op-reth/v2.10.0`, which schedules Lagoon on OP Mainnet and Unichain for
+  2027-01-11 16:00:01 UTC (`1799683201`) and on their Sepolia networks for 2026-12-10 16:00:01 UTC,
+  caps historical `eth_getProof` requests at 1,024 storage keys, fixes historical proofs after an
+  unwind and drops several retired chains from the built-in registry. Upstream also removes the
+  op-reth node generics; the Firehose EVM config and engine validator are wired into the
+  concrete node types the same way as before.
+* Reth now comes from `streamingfast/reth` `op-reth-v2.10.0-fh3.1`, which merges `op-v2.7.0-2` into
+  `release/optimism-2.x`. `alloy-evm` stays on `streamingfast/evm` `v0.39.0-sf` and
+  `firehose-tracer` on 5.5.1.
+* `ACTIVATIONS.md` records the Lagoon activation time. The Lagoon items it lists (post-exec
+  transaction without a call or receipt, sender `GasRefund` without the operator fee part) are
+  unchanged by this release and reach the Firehose output from that date.
+
 ## op-reth-v2.9.0-fh3.1-1
 
 Picks up the Firehose staged-sync finality fix from `streamingfast/reth`.

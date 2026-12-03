@@ -4,16 +4,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"strconv"
-	"strings"
-	"sync"
-
-	"github.com/ethereum-optimism/optimism/op-chain-ops/genesis"
-	"github.com/ethereum-optimism/optimism/op-core/forks"
-	opparams "github.com/ethereum-optimism/optimism/op-core/params"
-	"github.com/ethereum-optimism/optimism/op-core/superchain"
-	"github.com/ethereum-optimism/optimism/op-core/superchain/bundle"
 
 	"github.com/ethereum-optimism/superchain-registry/validation"
 
@@ -64,7 +55,8 @@ const (
 	ContractsV700Tag        = "op-contracts/v7.0.0-rc.4"
 	ContractsV800Tag        = "op-contracts/v8.0.0"
 	ContractsV900Tag        = "op-contracts/v9.0.0"
-	CurrentTag              = ContractsV900Tag
+	ContractsV1000Tag       = "op-contracts/v10.0.0"
+	CurrentTag              = ContractsV1000Tag
 )
 
 var DisputeAbsolutePrestate = common.HexToHash("0x038512e02c4c3f7bdaec27d00edf55b7155e0905301e1a88083e4e0a6764d54c")
@@ -168,17 +160,6 @@ func SP1VerifierHashFor(chainID uint64) (common.Hash, error) {
 	return hash, nil
 }
 
-func SuperchainFor(chainID uint64) (superchain.Superchain, error) {
-	switch chainID {
-	case 1:
-		return bundle.GetSuperchain("mainnet")
-	case 11155111:
-		return bundle.GetSuperchain("sepolia")
-	default:
-		return superchain.Superchain{}, fmt.Errorf("unsupported chain ID: %d", chainID)
-	}
-}
-
 func OPCMImplAddressFor(chainID uint64, tag string) (common.Address, error) {
 	versionsData, err := L1VersionsFor(chainID)
 	if err != nil {
@@ -233,55 +214,6 @@ func L2ProxyAdminOwner(chainID uint64) (common.Address, error) {
 	default:
 		return common.Address{}, fmt.Errorf("unsupported chain ID: %d", chainID)
 	}
-}
-
-// DefaultHardforkSchedule is used to determine which hardforks should be activated by default.
-// It activates, at genesis, the most recent fork that has an activation timestamp scheduled on
-// OP Mainnet.
-func DefaultHardforkSchedule() *genesis.UpgradeScheduleDeployConfig {
-	sched := &genesis.UpgradeScheduleDeployConfig{}
-	sched.ActivateForkAtGenesis(defaultHardfork())
-
-	return sched
-}
-
-var defaultHardfork = sync.OnceValue(func() forks.Name {
-	chain, err := bundle.GetChain(opparams.OPMainnetChainID)
-	if err != nil {
-		panic(fmt.Errorf("get op mainnet chain: %w", err))
-	}
-	chainConfig, err := chain.Config()
-	if err != nil {
-		panic(fmt.Errorf("load op mainnet chain config: %w", err))
-	}
-	return latestScheduledMainlineFork(chainConfig.Hardforks)
-})
-
-func latestScheduledMainlineFork(config superchain.HardforkConfig) forks.Name {
-	configValue := reflect.ValueOf(config)
-	mainlineForks := forks.From(forks.Canyon)
-	for i := len(mainlineForks) - 1; i >= 0; i-- {
-		fork := mainlineForks[i]
-		// HardforkConfig fields follow the <ForkName>Time convention. Looking them up
-		// from forks.All keeps this selection current when a new mainline fork is added.
-		field := configValue.FieldByNameFunc(func(name string) bool {
-			return strings.EqualFold(strings.TrimSuffix(name, "Time"), string(fork))
-		})
-		if !field.IsValid() {
-			panic(fmt.Sprintf("mainline fork %q is missing from superchain.HardforkConfig", fork))
-		}
-		activationTime, ok := field.Interface().(*uint64)
-		if !ok {
-			panic(fmt.Sprintf("superchain.HardforkConfig field for %q must be *uint64", fork))
-		}
-		if activationTime != nil {
-			return fork
-		}
-	}
-
-	// Regolith is active at genesis for every registry-backed rollup config, but its
-	// activation is implicit and is therefore not represented in HardforkConfig.
-	return forks.Regolith
 }
 
 func mustHexBigFromHex(hex string) *hexutil.Big {

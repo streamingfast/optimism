@@ -10,9 +10,7 @@ import { SuperchainOpsPrereqs } from "/snippets/superchain-ops-prereqs.mdx"
 
 # Merging Two Chains Into a Shared Dispute Game
 
-<Warning>This guide depends on the interop feature, which is still in development. Do not follow it on production chains.</Warning>
-
-<Info>This guide requires `op-contracts/v9.0.0`, which ships in Upgrade 21. Upgrade 21 is pending Optimism Governance approval, and a chain can follow this guide only once the upgrade is executed on it.</Info>
+<Note>This guide depends on interop, which is under active development and will be ready for production chains with [Upgrade 22](/notices/upgrade-22).</Note>
 
 This runbook walks you through merging two existing OP Stack chains into a shared dispute game by calling `OPContractsManagerV2.migrate` (`opcm.migrate`). `OPContractsManagerV2.migrate` checks each chain's release and then delegates to `OPContractsManagerMigrator`, so most of the reverts listed below carry the `OPContractsManagerMigrator_` prefix. After migration, both chains share a newly deployed `DisputeGameFactory`, `AnchorStateRegistry`, and `ETHLockbox`. New proposals are super-root claims defended on the shared factory; the per-chain dispute game factories are emptied of implementations and exist only to let still-in-flight games resolve so their bonds can be reclaimed.
 
@@ -315,6 +313,7 @@ The validator behind `OPContractsManagerMigrationValidator` returns a comma-sepa
 | `MIG-SASR-RGT` | Shared `AnchorStateRegistry.respectedGameType()` is not a super game type. |
 | `MIG-SLOCKBOX-10` to `-30` | Shared lockbox version, proxy implementation pointer, or `ProxyAdmin` mismatch. |
 | `MIG-CHAIN-EMPTY` | The validator received an empty chain list. |
+| `MIG-CHAIN-SINGLE` | The validator received only one chain. An interop set needs at least two. |
 | `MIG-LOCKBOX-MISSING` | Chain A's portal does not point at the shared lockbox. |
 | `MIG-CHAIN-{i}-10` | Chain `i`'s portal does not reference the shared `AnchorStateRegistry`. |
 | `MIG-CHAIN-{i}-20` | Chain `i`'s per-chain factory still has `CANNON` registered. |

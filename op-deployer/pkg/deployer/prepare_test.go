@@ -22,6 +22,7 @@ import (
 	"github.com/ethereum-optimism/optimism/op-deployer/pkg/deployer/opcm"
 	"github.com/ethereum-optimism/optimism/op-deployer/pkg/deployer/pipeline"
 	"github.com/ethereum-optimism/optimism/op-deployer/pkg/deployer/standard"
+	"github.com/ethereum-optimism/optimism/op-deployer/pkg/deployer/standard/registry"
 	"github.com/ethereum-optimism/optimism/op-deployer/pkg/deployer/state"
 	"github.com/ethereum-optimism/optimism/op-deployer/pkg/deployer/testutil"
 	"github.com/ethereum-optimism/optimism/op-node/rollup"
@@ -539,8 +540,8 @@ func TestPredictionDryRun_Permissionless(t *testing.T) {
 		{
 			name:     "L2_CHAIN_ID_1337",
 			gameType: opcm.GameTypeSuperCannonKona,
-			// The prediction runs on an L1 fork, so it sees the L1 chain ID, not the 1337 of genesis
-			// runs, and 1337 is a valid L2 chain ID.
+			// 1337 was the chain ID that genesis runs saw. The prediction runs on an L1 fork, so it
+			// sees the L1 chain ID, and 1337 is a valid L2 chain ID.
 			chainID: common.HexToHash("0x0539"),
 			salt:    common.HexToHash("0x1234567890123456789012345678901234567890123456789012345678901236"),
 		},
@@ -589,7 +590,7 @@ func TestPredictionDryRun_Permissionless(t *testing.T) {
 					mutate(&dci)
 				}
 
-				out, err := opcm.DeployOPChainViaForge(fork.forge, dci)
+				out, err := opcm.DeployOPChain(fork.forge, dci)
 				require.NoError(t, err)
 				return out
 			}
@@ -1324,14 +1325,13 @@ func TestGenerateGenesisForChains_UsesPredictedAddressesAndPinnedGenesisTime(t *
 	l2Forge, err := opcm.NewForgeClient(afacts, "", opcm.L2ForgeScripts)
 	require.NoError(t, err)
 	genesisEnv := &pipeline.Env{Logger: lgr, Deployer: deployer, L2Forge: l2Forge}
-	bundle := artifacts.Bundle{L1: afacts, L2: afacts}
-	require.NoError(t, generateGenesisForChains(genesisEnv, intent, bundle, st))
+	require.NoError(t, generateGenesisForChains(genesisEnv, intent, st))
 
 	chainState, err := st.Chain(chain.ID)
 	require.NoError(t, err)
 	require.NotNil(t, chainState.Allocs, "generateGenesisForChains must populate allocs")
 
-	config, err := state.CombineDeployConfig(intent, chain, st, chainState)
+	config, err := state.CombineDeployConfig(intent, chain, st, chainState, registry.DefaultHardforkSchedule())
 	require.NoError(t, err)
 	l2Genesis, err := genesis.BuildL2Genesis(&config, chainState.Allocs.Data, chainState.StartBlock.ToBlockRef())
 	require.NoError(t, err)
@@ -1339,7 +1339,7 @@ func TestGenerateGenesisForChains_UsesPredictedAddressesAndPinnedGenesisTime(t *
 		"genesis header must carry the genesis time pinned at anchor selection")
 
 	allocsBefore := chainState.Allocs.Data
-	require.NoError(t, generateGenesisForChains(genesisEnv, intent, bundle, st))
+	require.NoError(t, generateGenesisForChains(genesisEnv, intent, st))
 	chainStateAfter, err := st.Chain(chain.ID)
 	require.NoError(t, err)
 	require.Same(t, allocsBefore, chainStateAfter.Allocs.Data, "re-running must not regenerate allocs")
@@ -1416,10 +1416,9 @@ func TestPrepare_RepredictionRebuildsL2Genesis(t *testing.T) {
 	l2Forge, err := opcm.NewForgeClient(afacts, "", opcm.L2ForgeScripts)
 	require.NoError(t, err)
 	genesisEnv := &pipeline.Env{Logger: lgr, Deployer: deployer, L2Forge: l2Forge}
-	bundle := artifacts.Bundle{L1: afacts, L2: afacts}
 	prepareOnce := func() *state.ChainState {
 		require.NoError(t, prepareChains(lgr, intent, st, run, selectAnchor, anchor, genesisTimeOffset))
-		require.NoError(t, generateGenesisForChains(genesisEnv, intent, bundle, st))
+		require.NoError(t, generateGenesisForChains(genesisEnv, intent, st))
 		require.NoError(t, computeGenesisOutputRootsForChains(genesisEnv, intent, st))
 		chainState, err := st.Chain(chain.ID)
 		require.NoError(t, err)

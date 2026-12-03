@@ -23,6 +23,7 @@ use kona_sp1_host_utils::{
     network::{determine_network_mode, parse_fulfillment_strategy},
 };
 use kona_sp1_super_range_executor::DEFAULT_MAX_STDIN_BYTES;
+use sp1_core_executor::DEFAULT_MEMORY_LIMIT;
 use sp1_sdk::network::{FulfillmentStrategy, NetworkMode};
 
 use crate::{env_var, proposer::MAX_GAME_DEADLINE_LAG};
@@ -50,7 +51,7 @@ impl FromStr for ProposalSafety {
 
 /// Which proof provider drives the defend path.
 ///
-/// There is no default: deployments state explicitly whether they buy real
+/// There is no default: deployments state explicitly whether they make real
 /// SP1 proofs or run the ELF-free mock pipeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProofProviderKind {
@@ -60,6 +61,23 @@ pub enum ProofProviderKind {
     /// whose game verifier accepts arbitrary bytes (devstack's mock
     /// verifier) can resolve games proven this way.
     Mock,
+    /// Real SP1 proving on local NVIDIA GPUs through `sp1-gpu-server`.
+    LocalCuda,
+}
+
+impl ProofProviderKind {
+    /// Returns whether this provider makes real SP1 proofs.
+    pub const fn proves_with_sp1(self) -> bool {
+        match self {
+            Self::Network | Self::LocalCuda => true,
+            Self::Mock => false,
+        }
+    }
+
+    /// Returns whether this provider pays for proofs from an SPN account's PROVE balance.
+    pub const fn has_prove_balance(self) -> bool {
+        matches!(self, Self::Network)
+    }
 }
 
 impl FromStr for ProofProviderKind {
@@ -69,7 +87,8 @@ impl FromStr for ProofProviderKind {
         match value.to_ascii_lowercase().as_str() {
             "network" => Ok(Self::Network),
             "mock" => Ok(Self::Mock),
-            other => bail!("{other} (expected network|mock)"),
+            "local-cuda" => Ok(Self::LocalCuda),
+            other => bail!("{other} (expected network|mock|local-cuda)"),
         }
     }
 }
@@ -120,12 +139,18 @@ pub struct ProposerConfig {
     /// The create path checks artifact availability (creation pauses when
     /// any artifact is missing, since the proposer could not defend such
     /// a game); the defend path loads the ELFs from the same location and,
-    /// in network mode, verifies the vkey chain during proving-key setup.
+    /// in the SP1 modes (network and local-cuda), verifies the vkey chain during proving-key
+    /// setup.
     pub prestates_url: Url,
 
-    /// Minimum spacing, in seconds of super-root timestamps, between the
-    /// canonical head and a new proposal.
+    /// Spacing, in seconds of super-root timestamps, between the canonical head and a new
+    /// proposal; positive. A game built on the head spans one interval while the proposer keeps
+    /// up, plus any seconds a UUID-collision walk adds.
     pub proposal_interval_seconds: u64,
+
+    /// Longest span, in proposal intervals, of a game built on the head while the proposer
+    /// catches up from two or more intervals behind.
+    pub max_proposal_span_intervals: NonZeroU64,
 
     /// Safety level bounding the newest proposable timestamp.
     pub proposal_safety: ProposalSafety,
@@ -163,7 +188,7 @@ pub struct ProposerConfig {
     /// unset unless a specific need exists.
     pub max_priority_fee_per_gas: Option<u128>,
 
-    /// Selects network or mock proving for challenged games.
+    /// Selects network, mock, or local CUDA proving for challenged games.
     pub proof_provider: ProofProviderKind,
 
     /// The L1 beacon API URL serving blob sidecars for derivation witnesses.
@@ -204,7 +229,7 @@ pub struct ProposerConfig {
     /// rejected at parse time: it would silently disable defense.
     pub max_concurrent_defense_tasks: NonZeroU64,
 
-    /// Prove every owned game while it is still unchallenged (fast finality).
+    /// Prove the signer's owned games while they are still unchallenged (fast finality).
     /// A proven game resolves as soon as its parent does, without waiting out
     /// `maxChallengeDuration`. Trades proof spend for finality latency.
     pub fast_finality_mode: bool,
@@ -216,6 +241,9 @@ pub struct ProposerConfig {
     /// SP1 proof-provider settings (timeouts, strategies, limits, prices).
     pub proof_provider_config: ProofProviderConfig,
 
+    /// Local CUDA prover settings.
+    pub local_cuda: LocalCudaConfig,
+
     /// Consolidation path for blocks below a local-safe head.
     pub log_path: LogPath,
 
@@ -223,6 +251,12 @@ pub struct ProposerConfig {
     /// Absent = they stay in memory. At startup the proposer creates it and removes the
     /// `collection-*` entries that a previous process left there.
     pub data_dir: Option<PathBuf>,
+
+    /// Addresses besides the signer whose games this proposer owns
+    /// (`OP_ZK_PROPOSER_OWNED_CREATORS`), such as a rotated-out signer whose games
+    /// still need defense. The signer is always owned and need not be listed; empty means the
+    /// signer only.
+    pub owned_creators: Vec<Address>,
 }
 
 fn required_env(suffix: &str) -> Result<String> {
@@ -347,12 +381,19 @@ impl ProposerConfig {
             "{} must be positive (0 would time out every transaction immediately)",
             env_var("TX_CONFIRMATION_TIMEOUT")
         );
+        let proposal_interval_seconds = parsed_env_or("PROPOSAL_INTERVAL_SECONDS", 3600u64)?;
+        anyhow::ensure!(
+            proposal_interval_seconds > 0,
+            "{} must be positive",
+            env_var("PROPOSAL_INTERVAL_SECONDS")
+        );
 
         let proof_provider_name = env_var("PROOF_PROVIDER");
         let proof_provider = env::var(&proof_provider_name)
             .with_context(|| {
                 format!(
-                    "{proof_provider_name} not set (expected network|mock; there is no default)"
+                    "{proof_provider_name} not set (expected network|mock|local-cuda; there is \
+                     no default)"
                 )
             })?
             .parse::<ProofProviderKind>()
@@ -374,7 +415,11 @@ impl ProposerConfig {
             superroot_rpcs,
             factory_address,
             prestates_url: parsed_required_env("PRESTATES_URL")?,
-            proposal_interval_seconds: parsed_env_or("PROPOSAL_INTERVAL_SECONDS", 3600u64)?,
+            proposal_interval_seconds,
+            max_proposal_span_intervals: parsed_env_or(
+                "MAX_PROPOSAL_SPAN_INTERVALS",
+                NonZeroU64::new(4).expect("4 is non-zero"),
+            )?,
             proposal_safety: parsed_env_or("PROPOSAL_SAFETY", ProposalSafety::Finalized)?,
             fetch_interval: parsed_env_or("FETCH_INTERVAL", 30u64)?,
             metrics_listen: parsed_env_or("METRICS_PORT", MetricsListen::default())?,
@@ -407,9 +452,40 @@ impl ProposerConfig {
                 NonZeroU64::MIN,
             )?,
             proof_provider_config: ProofProviderConfig::from_env()?,
+            local_cuda: LocalCudaConfig::from_env()?,
             log_path: parsed_env_or("LOG_PATH", LogPath::Table)?,
             data_dir: optional_env("DATA_DIR").map(PathBuf::from),
+            owned_creators: optional_env("OWNED_CREATORS")
+                .map(|list| {
+                    parse_address_list(&list)
+                        .with_context(|| format!("invalid {}", env_var("OWNED_CREATORS")))
+                })
+                .transpose()?
+                .unwrap_or_default(),
         })
+    }
+}
+
+fn parse_address_list(value: &str) -> Result<Vec<Address>> {
+    let mut addresses = Vec::new();
+    for entry in value.split(',').map(str::trim).filter(|entry| !entry.is_empty()) {
+        let address = parse_address(entry)?;
+        anyhow::ensure!(address != Address::ZERO, "zero address");
+        anyhow::ensure!(!addresses.contains(&address), "duplicate address {address}");
+        addresses.push(address);
+    }
+    anyhow::ensure!(!addresses.is_empty(), "expected at least one address");
+    Ok(addresses)
+}
+
+/// Parses a hex address, enforcing its EIP-55 checksum when the entry mixes cases.
+fn parse_address(entry: &str) -> Result<Address> {
+    let hex = entry.strip_prefix("0x").unwrap_or(entry);
+    if hex.bytes().any(|b| b.is_ascii_uppercase()) && hex.bytes().any(|b| b.is_ascii_lowercase()) {
+        Address::parse_checksummed(entry, None)
+            .map_err(|err| anyhow!("invalid address {entry}: {err}"))
+    } else {
+        entry.parse::<Address>().map_err(|err| anyhow!("invalid address {entry}: {err}"))
     }
 }
 
@@ -554,6 +630,78 @@ impl ProofProviderConfig {
             env_var("LOG_PROOF_STRATEGY"),
         );
         Ok(mode)
+    }
+}
+
+/// Local CUDA prover settings.
+///
+/// Parsed in every mode; all values have defaults.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalCudaConfig {
+    /// CUDA device IDs (see [`CudaDevices`]).
+    pub devices: CudaDevices,
+    /// RSS limit in bytes of each pre-execution's executor child process.
+    pub memory_limit_bytes: NonZeroU64,
+    /// The `sp1-gpu-server` binary; the `op-zk-proposer-cuda` image installs it at the default.
+    pub server_path: PathBuf,
+}
+
+impl Default for LocalCudaConfig {
+    fn default() -> Self {
+        Self {
+            devices: CudaDevices::default(),
+            memory_limit_bytes: NonZeroU64::new(DEFAULT_MEMORY_LIMIT)
+                .expect("SP1's default memory limit is non-zero"),
+            server_path: PathBuf::from("/usr/local/bin/sp1-gpu-server"),
+        }
+    }
+}
+
+impl LocalCudaConfig {
+    /// Reads local CUDA prover settings from environment variables.
+    pub fn from_env() -> Result<Self> {
+        let defaults = Self::default();
+        Ok(Self {
+            devices: parsed_env_or("CUDA_DEVICES", defaults.devices)?,
+            memory_limit_bytes: parsed_env_or(
+                "CUDA_MEMORY_LIMIT_BYTES",
+                defaults.memory_limit_bytes,
+            )?,
+            server_path: optional_env("CUDA_SERVER_PATH")
+                .map_or(defaults.server_path, PathBuf::from),
+        })
+    }
+}
+
+/// CUDA device IDs, one `sp1-gpu-server` each: non-empty and without duplicates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CudaDevices(Vec<u32>);
+
+impl CudaDevices {
+    /// Returns the device IDs.
+    pub fn ids(&self) -> &[u32] {
+        &self.0
+    }
+}
+
+impl Default for CudaDevices {
+    fn default() -> Self {
+        Self(vec![0])
+    }
+}
+
+impl FromStr for CudaDevices {
+    type Err = anyhow::Error;
+
+    /// Parses a comma-separated list. An empty entry fails to parse, so the list is never empty.
+    fn from_str(list: &str) -> Result<Self> {
+        let mut devices = Vec::new();
+        for entry in list.split(',').map(str::trim) {
+            let device = entry.parse::<u32>().map_err(|err| anyhow!("device {entry:?}: {err}"))?;
+            anyhow::ensure!(!devices.contains(&device), "duplicate device {device}");
+            devices.push(device);
+        }
+        Ok(Self(devices))
     }
 }
 
@@ -737,7 +885,7 @@ impl PrestatePrograms {
 /// Fails when any artifact is missing, unreadable, or not valid gzip.
 /// The create path uses a successful load as the proof that games with this
 /// prestate are defendable; the defend path proves with the returned ELFs.
-/// In network mode, `PrestateCache::proof_keys` later verifies the vkeys
+/// In the SP1 modes, `PrestateCache::proof_keys` later verifies the vkeys
 /// during SP1 proving-key setup; mock mode never executes the artifacts and
 /// skips that check.
 pub async fn load_prestate(base: &Url, prestate: B256) -> Result<PrestatePrograms> {
@@ -991,6 +1139,62 @@ mod tests {
         }
 
         #[test]
+        fn proof_provider_kind_parses_local_cuda() {
+            for value in ["local-cuda", "Local-CUDA"] {
+                assert_eq!(
+                    ProofProviderKind::from_str(value).unwrap(),
+                    ProofProviderKind::LocalCuda
+                );
+            }
+        }
+
+        #[test]
+        fn proves_with_sp1_classifies_every_kind() {
+            assert!(ProofProviderKind::Network.proves_with_sp1());
+            assert!(ProofProviderKind::LocalCuda.proves_with_sp1());
+            assert!(!ProofProviderKind::Mock.proves_with_sp1());
+            assert!(ProofProviderKind::Network.has_prove_balance());
+            assert!(!ProofProviderKind::LocalCuda.has_prove_balance());
+            assert!(!ProofProviderKind::Mock.has_prove_balance());
+        }
+
+        #[test]
+        #[serial]
+        fn cuda_devices_default_to_zero() {
+            clear_proposer_env();
+            assert_eq!(LocalCudaConfig::from_env().unwrap(), LocalCudaConfig::default());
+            assert_eq!(LocalCudaConfig::default().devices.ids(), [0]);
+            set_proposer_env("CUDA_DEVICES", "1, 3");
+            assert_eq!(LocalCudaConfig::from_env().unwrap().devices.ids(), [1, 3]);
+            set_proposer_env("CUDA_SERVER_PATH", "/opt/gpu/sp1-gpu-server");
+            assert_eq!(
+                LocalCudaConfig::from_env().unwrap().server_path,
+                PathBuf::from("/opt/gpu/sp1-gpu-server")
+            );
+        }
+
+        #[test]
+        #[serial]
+        fn cuda_devices_reject_empty_entries_and_duplicates() {
+            clear_proposer_env();
+            assert!("".parse::<CudaDevices>().is_err());
+            for invalid in ["0,0", "x", "1,"] {
+                set_proposer_env("CUDA_DEVICES", invalid);
+                let err = LocalCudaConfig::from_env().unwrap_err().to_string();
+                assert!(err.contains("OP_ZK_PROPOSER_CUDA_DEVICES"), "{invalid:?}: {err}");
+            }
+        }
+
+        #[test]
+        #[serial]
+        fn cuda_memory_limit_rejects_zero() {
+            clear_proposer_env();
+            set_proposer_env("CUDA_MEMORY_LIMIT_BYTES", "0");
+            let err = LocalCudaConfig::from_env().unwrap_err().to_string();
+            assert!(err.contains("OP_ZK_PROPOSER_CUDA_MEMORY_LIMIT_BYTES"), "unexpected: {err}");
+        }
+
+        #[test]
         fn l2_rpcs_parses_comma_list() {
             let urls = parse_url_list("http://a:1, http://b:2/").unwrap();
             assert_eq!(urls.len(), 2);
@@ -1063,6 +1267,43 @@ mod tests {
 
             set_proposer_env("MIN_AUCTION_PERIOD", "270");
             assert_eq!(ProofProviderConfig::from_env().unwrap().min_auction_period, 270);
+        }
+
+        #[test]
+        #[serial]
+        fn owned_creators_parses_comma_list_and_rejects_bad_entries() {
+            clear_proposer_env();
+            set_required_mock_env();
+            assert!(ProposerConfig::from_env(None).unwrap().owned_creators.is_empty());
+
+            let first = Address::repeat_byte(0x11);
+            let second = Address::repeat_byte(0x22);
+            set_proposer_env("OWNED_CREATORS", &format!(" {first}, ,{second} "));
+            assert_eq!(ProposerConfig::from_env(None).unwrap().owned_creators, vec![first, second]);
+
+            let lettered = Address::repeat_byte(0xab);
+            let checksummed = lettered.to_checksum(None);
+            for valid in [checksummed.clone(), checksummed.to_lowercase()] {
+                set_proposer_env("OWNED_CREATORS", &valid);
+                assert_eq!(ProposerConfig::from_env(None).unwrap().owned_creators, vec![lettered]);
+            }
+            let mut miscased = checksummed.into_bytes();
+            let letter = miscased.iter().skip(2).position(u8::is_ascii_alphabetic).unwrap() + 2;
+            miscased[letter] ^= 0x20;
+            let miscased = String::from_utf8(miscased).unwrap();
+
+            for invalid in [
+                format!("{first},{first}"),
+                "0x1234".to_string(),
+                " , ".to_string(),
+                Address::ZERO.to_string(),
+                miscased,
+            ] {
+                set_proposer_env("OWNED_CREATORS", &invalid);
+                let err = format!("{:#}", ProposerConfig::from_env(None).unwrap_err());
+                assert!(err.contains("invalid OP_ZK_PROPOSER_OWNED_CREATORS"), "{invalid}: {err}");
+            }
+            remove_proposer_env("OWNED_CREATORS");
         }
 
         #[test]
@@ -1185,6 +1426,39 @@ mod tests {
                 err.contains("OP_ZK_PROPOSER_MAX_CONCURRENT_DEFENSE_TASKS"),
                 "unexpected error: {err}"
             );
+        }
+
+        /// A zero interval would plan every game at its parent's timestamp.
+        #[test]
+        #[serial]
+        fn zero_proposal_interval_is_rejected() {
+            clear_proposer_env();
+            set_required_mock_env();
+            set_proposer_env("PROPOSAL_INTERVAL_SECONDS", "0");
+            let err = ProposerConfig::from_env(None).unwrap_err().to_string();
+            assert!(
+                err.contains("OP_ZK_PROPOSER_PROPOSAL_INTERVAL_SECONDS"),
+                "unexpected error: {err}"
+            );
+        }
+
+        #[test]
+        #[serial]
+        fn max_proposal_span_intervals_defaults_to_four_and_rejects_zero() {
+            clear_proposer_env();
+            set_required_mock_env();
+            assert_eq!(
+                ProposerConfig::from_env(None).unwrap().max_proposal_span_intervals.get(),
+                4
+            );
+            set_proposer_env("MAX_PROPOSAL_SPAN_INTERVALS", "1");
+            assert_eq!(
+                ProposerConfig::from_env(None).unwrap().max_proposal_span_intervals.get(),
+                1
+            );
+            set_proposer_env("MAX_PROPOSAL_SPAN_INTERVALS", "0");
+            assert!(ProposerConfig::from_env(None).is_err());
+            remove_proposer_env("MAX_PROPOSAL_SPAN_INTERVALS");
         }
 
         fn set_required_mock_env() {

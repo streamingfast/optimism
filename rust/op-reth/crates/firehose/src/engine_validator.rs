@@ -108,6 +108,10 @@
 //!      [`reth_firehose::FirehoseWrappedExecutor::with_hooks`] carrying [`crate::OpPreTxAdjust`] +
 //!      [`crate::OpPostTxExtras`]. The non-traced path is unchanged.
 //!
+//! Upstream's prewarm result reuse (`commit_prewarm_result`) is not cloned: the engine records
+//! prewarm results only when [`ConfigureEvm::reuses_prewarm_results`] is `true`, which it never
+//! is for the OP EVM config, and a committed result would skip the Firehose inspector.
+//!
 //! MAINTENANCE CONTRACT: keep [`OpFirehoseEngineValidator::execute_block`] and
 //! [`OpFirehoseEngineValidator::execute_and_trace_block`] in lock-step. Any change to the
 //! non-traced path (new metrics, error handling, ordering of pre/post steps) must be mirrored in
@@ -121,7 +125,6 @@ use alloy_primitives::{
     map::{AddressMap, B256Set},
 };
 
-use alloy_consensus::constants::KECCAK_EMPTY;
 use alloy_primitives::Address;
 use reth_chain_state::{ExecutedBlock, ExecutionTimingStats};
 use reth_consensus::{ConsensusError, FullConsensus, ReceiptRootBloom};
@@ -150,8 +153,8 @@ use reth_engine_tree::tree::{
 };
 use reth_errors::{BlockExecutionError, BlockValidationError, ProviderResult};
 use reth_evm::{
-    ConfigureEvm, EvmEnvFor, ExecutionCtxFor, OnStateHook, SpecFor, block::BlockExecutor,
-    execute::ExecutableTxFor,
+    ConfigureEvm, EvmEnvFor, ExecutionCtxFor, HaltReasonFor, OnStateHook, SpecFor,
+    block::BlockExecutor, execute::ExecutableTxFor,
 };
 use reth_execution_cache::{CacheFillMode, CacheStats};
 use reth_payload_builder::{PayloadBuilderLease, PayloadBuilderResources};
@@ -164,21 +167,19 @@ use reth_primitives_traits::{
     RecoveredBlock, SealedBlock, SealedBlockWith, SealedHeader, SignerRecoverable,
 };
 use reth_provider::{
-    BlockExecutionOutput, BlockHashReader, BlockReader, ChangeSetReader, DatabaseProviderFactory,
-    DatabaseProviderROFactory, EvmStateProvider, EvmStateProviderBox, HashedPostStateProvider,
-    HistoryReader, ProviderError, PruneCheckpointReader, StageCheckpointReader, StateProvider,
-    StateProviderBox, StateProviderFactory, StateReader, StateRootProvider, StorageChangeSetReader,
+    BlockExecutionOutput, BlockReader, ChangeSetReader, DatabaseProviderFactory,
+    DatabaseProviderROFactory, EvmStateProvider, EvmStateProviderBox, HistoryReader, ProviderError,
+    PruneCheckpointReader, StageCheckpointReader, StateProvider, StateProviderBox,
+    StateProviderFactory, StateReader, StateRootProvider, StorageChangeSetReader,
     StorageSettingsCache,
 };
 use reth_revm::{
     database::StateProviderDatabase,
     db::{BundleAccount, State, states::bundle_state::BundleRetention},
+    state::AccountInfo,
 };
 use reth_storage_overlay::{OverlayManager, OverlayStateProviderFactory};
-use reth_trie::{
-    HashedPostState, KeccakKeyHasher, LazyTrieData, hashed_cursor::HashedCursorFactory,
-    trie_cursor::TrieCursorFactory, updates::TrieUpdates,
-};
+use reth_trie::{HashedPostState, KeccakKeyHasher, LazyTrieData, updates::TrieUpdates};
 use std::{
     sync::{
         Arc,
@@ -277,7 +278,6 @@ where
     N: NodePrimitives,
     P: DatabaseProviderFactory<
             Provider: BlockReader
-                          + BlockHashReader
                           + StageCheckpointReader
                           + PruneCheckpointReader
                           + ChangeSetReader
@@ -290,15 +290,6 @@ where
         + StateProviderFactory
         + StateReader
         + Clone
-        + 'static,
-    OverlayStateProviderFactory<P, N>: DatabaseProviderROFactory<
-            Provider: TrieCursorFactory
-                          + HashedCursorFactory
-                          + HashedPostStateProvider
-                          + StateRootProvider
-                          + StateProvider
-                          + Send,
-        > + Clone
         + 'static,
     Evm: ConfigureEvm<Primitives = N> + 'static,
 {
@@ -591,19 +582,18 @@ where
             );
         }
 
-        let env = ExecutionEnv {
+        // Txpool prewarming is not wired into this clone (its worker handle is private to
+        // `reth_engine_tree`); it is off by default (`--engine.txpool-prewarming`).
+        let env = ExecutionEnv::without_txpool_prewarming(
             evm_env,
-            hash: input.hash(),
-            parent_hash: input.parent_hash(),
-            parent_state_root: parent_block.state_root(),
-            transaction_count: input.transaction_count(),
-            gas_used: input.gas_used(),
-            withdrawals: input.withdrawals().map(|w| w.to_vec()),
-            decoded_bal: decoded_bal.as_ref().map(Arc::clone),
-            // Txpool prewarming is not wired into this clone (its worker handle is private to
-            // `reth_engine_tree`); it is off by default (`--engine.txpool-prewarming`).
-            txpool_snapshot: None,
-        };
+            input.hash(),
+            input.parent_hash(),
+            parent_block.state_root(),
+            input.transaction_count(),
+            input.gas_used(),
+            input.withdrawals().map(|w| w.to_vec()),
+            decoded_bal.as_ref().map(Arc::clone),
+        );
 
         // Get an iterator over the transactions in the payload
         let txs = self.tx_iterator_for(&input)?;
@@ -765,10 +755,12 @@ where
         // block conversion and receipt root computation. This is a pure CPU-bound task
         // (keccak256 hashing of all changed addresses and storage slots).
         let hashed_state_output = output.clone();
+        let parent_span = Span::current();
         let hashed_state: LazyHashedPostState =
             self.runtime.spawn_blocking_named("hash-post-state", move || {
                 let _span = debug_span!(
                     target: "engine::tree::payload_validator",
+                    parent: parent_span,
                     "hashed_post_state",
                 )
                 .entered();
@@ -942,14 +934,14 @@ where
         transaction_root: Option<B256>,
     ) -> Result<(), ConsensusError> {
         if let Err(e) = self.consensus.validate_header(block.sealed_header()) {
-            error!(target: "engine::tree::payload_validator", ?block, "Failed to validate header {}: {e}", block.hash());
+            error!(target: "engine::tree::payload_validator", block = ?block.block_with_parent(), %e, "Failed to validate header");
             return Err(e);
         }
 
         if let Err(e) =
             self.consensus.validate_block_pre_execution_with_tx_root(block, transaction_root)
         {
-            error!(target: "engine::tree::payload_validator", ?block, "Failed to validate block {}: {e}", block.hash());
+            error!(target: "engine::tree::payload_validator", block = ?block.block_with_parent(), %e, "Failed to validate block");
             return Err(e);
         }
 
@@ -970,7 +962,7 @@ where
         state_provider: S,
         env: ExecutionEnv<Evm>,
         input: &BlockOrPayload<T>,
-        handle: &mut PayloadHandle<impl ExecutableTxFor<Evm>, Err, N::Receipt>,
+        handle: &mut PayloadHandle<impl ExecutableTxFor<Evm>, Err, N::Receipt, HaltReasonFor<Evm>>,
         state_hook: Option<Box<dyn OnStateHook + 'static>>,
     ) -> Result<
         (
@@ -1092,7 +1084,7 @@ where
         env: ExecutionEnv<Evm>,
         input: &BlockOrPayload<T>,
         tracer: &mut FirehoseBlockTracer,
-        handle: &mut PayloadHandle<impl ExecutableTxFor<Evm>, Err, N::Receipt>,
+        handle: &mut PayloadHandle<impl ExecutableTxFor<Evm>, Err, N::Receipt, HaltReasonFor<Evm>>,
     ) -> Result<
         (
             BlockExecutionOutput<N::Receipt>,
@@ -1335,7 +1327,7 @@ where
         if let Err(e) =
             self.consensus.validate_header_against_parent(block.sealed_header(), parent_block)
         {
-            warn!(target: "engine::tree::payload_validator", ?block, "Failed to validate header {} against parent: {e}", block.hash());
+            warn!(target: "engine::tree::payload_validator", block = ?block.block_with_parent(), %e, "Failed to validate header against parent");
             return Err(e.into());
         }
         drop(_enter);
@@ -1389,6 +1381,7 @@ where
             impl ExecutableTxFor<Evm> + use<N, P, Evm, V, T>,
             impl core::error::Error + Send + Sync + 'static + use<N, P, Evm, V, T>,
             N::Receipt,
+            HaltReasonFor<Evm>,
         >,
         InsertBlockErrorKind,
     > {
@@ -1505,10 +1498,10 @@ where
             // Record sizes of the computed trie data
             block_validation_metrics
                 .hashed_post_state_size
-                .record(computed.sorted.hashed_state.total_len() as f64);
+                .record(computed.hashed_state.total_len() as f64);
             block_validation_metrics
                 .trie_updates_sorted_size
-                .record(computed.sorted.trie_updates.total_len() as f64);
+                .record(computed.trie_updates.total_len() as f64);
         };
 
         // Spawn task that computes trie data asynchronously.
@@ -1536,7 +1529,7 @@ where
         let code_bytes_read = provider_stats.total_code_fetched_bytes();
 
         // Write stats from BundleState (final state changes)
-        let accounts_changed = output.state.state.len();
+        let accounts_changed = output.state.len();
         let accounts_deleted =
             output.state.state.values().filter(|acc| acc.was_destroyed()).count();
         let storage_slots_changed =
@@ -1553,12 +1546,9 @@ where
 
         // Helper: check if account represents a new contract deployment
         let is_new_deployment = |acc: &BundleAccount| -> bool {
-            let has_code_now = acc.info.as_ref().is_some_and(|info| info.code_hash != KECCAK_EMPTY);
-            let had_no_code_before = acc
-                .original_info
-                .as_ref()
-                .map(|info| info.code_hash == KECCAK_EMPTY)
-                .unwrap_or(true);
+            let has_code_now = acc.info.as_ref().is_some_and(|info| !info.is_empty_code_hash());
+            let had_no_code_before =
+                acc.original_info.as_ref().is_none_or(AccountInfo::is_empty_code_hash);
             has_code_now && had_no_code_before
         };
 
@@ -1575,9 +1565,7 @@ where
             .collect();
         let code_bytes_written: usize = unique_new_code_hashes
             .iter()
-            .filter_map(|hash| {
-                output.state.contracts.get(hash).map(|bytecode| bytecode.original_bytes().len())
-            })
+            .filter_map(|hash| output.state.contracts.get(hash).map(|bytecode| bytecode.len()))
             .sum();
 
         // Total time spent fetching state during execution
@@ -1603,12 +1591,10 @@ where
                     .original_info
                     .as_ref()
                     .and_then(|info| info.code.as_ref())
-                    .map(|bytecode| bytecode.is_eip7702())
-                    .unwrap_or(false);
+                    .is_some_and(|bytecode| bytecode.is_eip7702());
 
                 // Check if current code is empty (delegation cleared)
-                let code_now_empty =
-                    acc.info.as_ref().map(|info| info.code_hash == KECCAK_EMPTY).unwrap_or(false);
+                let code_now_empty = acc.info.as_ref().is_some_and(AccountInfo::is_empty_code_hash);
 
                 original_was_eip7702 && code_now_empty
             })
@@ -1679,7 +1665,6 @@ impl<N, Types, P, Evm, V> EngineValidator<Types> for OpFirehoseEngineValidator<P
 where
     P: DatabaseProviderFactory<
             Provider: BlockReader
-                          + BlockHashReader
                           + StageCheckpointReader
                           + PruneCheckpointReader
                           + ChangeSetReader
@@ -1692,15 +1677,6 @@ where
         + StateReader
         + ChangeSetReader
         + Clone
-        + 'static,
-    OverlayStateProviderFactory<P, N>: DatabaseProviderROFactory<
-            Provider: TrieCursorFactory
-                          + HashedCursorFactory
-                          + HashedPostStateProvider
-                          + StateRootProvider
-                          + StateProvider
-                          + Send,
-        > + Clone
         + 'static,
     N: NodePrimitives,
     V: PayloadValidator<Types, Block = N::Block> + Clone,
