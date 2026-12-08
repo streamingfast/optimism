@@ -9,6 +9,21 @@ The `sf-release.yml` workflow publishes the top-most version section here as the
 GitHub release notes (via `sfreleaser changelog extract-section`), so keep the
 most recent release at the top.
 
+## op-reth-v2.11.1-fh3.1
+
+Bumps the SF op-reth fork to upstream `op-reth/v2.11.1` (16 upstream commits on top of
+`op-reth/v2.11.0`).
+
+### Changed
+
+* Merged upstream `op-reth/v2.11.1`. op-reth's offline commands (`init-state`, `stage`,
+  `re-execute`, `prune`, `db`) now drain metrics samples while they run instead of holding them
+  until exit. `op-reth node` and the Firehose output are unchanged, and no fork time changes for
+  OP Mainnet or Unichain; Lagoon stays scheduled for 2027-01-11 16:00:01 UTC.
+* Reth stays on `streamingfast/reth` `op-reth-v2.11.0-fh3.1`, `alloy-evm` on `streamingfast/evm`
+  `v0.39.0-sf` and `firehose-tracer` on 5.5.1. Upstream's OpenSSL update is in its own image only;
+  the StreamingFast image is built on the `firehose-ethereum` image and does not change.
+
 ## op-reth-v2.11.0-fh3.1
 
 Bumps the SF op-reth fork to upstream `op-reth/v2.11.0` (59 upstream commits on top of

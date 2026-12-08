@@ -4,12 +4,13 @@ Every `OpHardfork` the op-reth of this fork defines, with its status on the netw
 op-reth image serves and its effect on the Firehose block. Review the entries that are new or whose
 status changed at every upstream bump, and when an activation is announced between bumps.
 
-Statuses come from the timestamps compiled into `op-reth-v2.11.0-fh3.1`: OP Mainnet and Unichain
+Statuses come from the timestamps compiled into `op-reth-v2.11.1-fh3.1`: OP Mainnet and Unichain
 both from the `superchain-registry` submodule (`bfeb4b01`) that the chainspec embeds at build time.
-Checked 2026-12-01. op-reth v2.11.0 defines no new fork, and its registry update changes no fork
-time for OP Mainnet or Unichain. It removes the built-in Boba and Celo chain specs, which this image
-does not serve. "Not scheduled" means the fork has no timestamp in the code: it reaches the tracer
-only once a later release, or a registry update picked up by a later release, schedules it.
+Checked 2026-12-08. op-reth v2.11.1 defines no new fork and keeps the registry of v2.11.0, so no
+fork time changes for OP Mainnet or Unichain. The built-in Boba and Celo chain specs, removed in
+v2.11.0, are not served by this image. "Not scheduled" means the fork has no timestamp in the code:
+it reaches the tracer only once a later release, or a registry update picked up by a later release,
+schedules it.
 
 World Chain runs from the `release/world-chain-2.x` line and is not covered here.
 
@@ -20,4 +21,4 @@ World Chain runs from the `release/world-chain-2.x` line and is not covered here
 | Isthmus | Active (2025-05-09) | Active (2025-05-09) | EIP-2935 parent hash system call; EIP-7702 transactions; the OperatorFeeVault (`0x4200…001b`) credit, emitted by `OpPostTxExtras` through upstream `operator_fee_charge`. |
 | Jovian | Active (2025-12-02) | Active (2025-12-02) | Operator fee formula change, followed because `OpPostTxExtras` calls upstream `operator_fee_charge` with the active spec rather than a copy. Header `blobGasUsed` carries the DA footprint and is mapped as any header value. |
 | Karst | Active (2026-07-08) | Active (2026-07-08) | Osaka EVM rules (EIP-7825 transaction gas cap with deposits exempt, MODEXP and P256VERIFY changes, BN254 pairing input cap). No new transaction type, fee vault or system call. |
-| Lagoon | **Scheduled 2027-01-11 16:00:01 UTC** (`lagoon_time = 1799683201`) | **Scheduled 2027-01-11 16:00:01 UTC** (`1799683201`) | **Value diffs to review before activation.** Enables the trailing `0x7D` post-exec transaction (`OpTxEnvelope::PostExec`) and post-exec gas refunds (SDM settlement). Since `op-reth-v2.9.0-fh3.1`, `firehose-tracer` 5.5.1 maps `0x7D` to `TRX_TYPE_OPTIMISM_POST_EXEC`, so the node no longer panics on it. The block executor short-circuits that transaction without running the EVM, so its trace has no call, and the tracer then drops its receipt (status unknown). `OpPostTxExtras` still runs for it, reading the previous transaction's environment; the fee vault change it computes is discarded with the empty transaction but uses up a block ordinal. Settlement refunds are applied before the Firehose hooks, which see the settled gas: the coinbase and fee vault credits match the net state change, but the sender's `GasRefund` leaves out the operator fee part of the refund when operator fees are nonzero. op-reth v2.10.0 and v2.11.0 do not change the post-exec execution or refund code, so these items stand as written. No Battlefield devnet activates Lagoon. |
+| Lagoon | **Scheduled 2027-01-11 16:00:01 UTC** (`lagoon_time = 1799683201`) | **Scheduled 2027-01-11 16:00:01 UTC** (`1799683201`) | **Value diffs to review before activation.** Enables the trailing `0x7D` post-exec transaction (`OpTxEnvelope::PostExec`) and post-exec gas refunds (SDM settlement). Since `op-reth-v2.9.0-fh3.1`, `firehose-tracer` 5.5.1 maps `0x7D` to `TRX_TYPE_OPTIMISM_POST_EXEC`, so the node no longer panics on it. The block executor short-circuits that transaction without running the EVM, so its trace has no call, and the tracer then drops its receipt (status unknown). `OpPostTxExtras` still runs for it, reading the previous transaction's environment; the fee vault change it computes is discarded with the empty transaction but uses up a block ordinal. Settlement refunds are applied before the Firehose hooks, which see the settled gas: the coinbase and fee vault credits match the net state change, but the sender's `GasRefund` leaves out the operator fee part of the refund when operator fees are nonzero. op-reth v2.10.0, v2.11.0 and v2.11.1 do not change the post-exec execution or refund code, so these items stand as written. No Battlefield devnet activates Lagoon. |
