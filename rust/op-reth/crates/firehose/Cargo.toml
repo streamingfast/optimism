@@ -60,7 +60,7 @@ alloy-consensus.workspace = true
 alloy-primitives.workspace = true
 alloy-op-evm.workspace = true
 alloy-eips.workspace = true
-alloy-eip7928.workspace = true
+alloy-eip7928 = { version = "0.4.10", default-features = false }
 
 # op-alloy — needed (transitively, via feature activation) to bring in the
 # `SignatureFields` impl for `OpTxEnvelope` (orphan-rule-driven; see
