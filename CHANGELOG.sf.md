@@ -9,6 +9,42 @@ The `sf-release.yml` workflow publishes the top-most version section here as the
 GitHub release notes (via `sfreleaser changelog extract-section`), so keep the
 most recent release at the top.
 
+## op-reth-v2.12.0-fh3.1
+
+Bumps the SF op-reth fork to upstream `op-reth/v2.12.0` (70 upstream commits on top of
+`op-reth/v2.11.1`). Includes everything in `op-reth-v2.11.1-fh3.1`.
+
+### Changed
+
+* Merged upstream `op-reth/v2.12.0`. On a chain that schedules Lagoon (OP Mainnet and Unichain
+  among them), a node started without `--rollup.interop-http` now rejects every interop
+  transaction from its pool instead of accepting it unchecked; forwarding with
+  `--rollup.sequencer` is unaffected. Interop pool validation is hardened, sequencer-forwarding
+  errors are shorter, and the always-zero `reth_flashblock_service_reorg_count` and
+  `reth_flashblock_service_stale_builds_discarded` metrics are removed. Block execution and the
+  Firehose output are unchanged, and no fork time changes for OP Mainnet or Unichain; Lagoon stays
+  scheduled for 2027-01-11 16:00:01 UTC.
+* Reth now comes from `streamingfast/reth` `op-reth-v2.12.0-fh3.1`, which merges
+  ethereum-optimism/reth `op-v2.8.1-1` into `release/optimism-2.x`: a syncing node no longer bans
+  peers for empty header or body responses. It also carries the Firehose hooks of
+  `op-reth-v2.11.0-fh3.1-1`, which default to no-op until op-reth implements them. `alloy-evm`
+  stays on `streamingfast/evm` `v0.39.0-sf` and `firehose-tracer` on 5.5.1.
+
+## op-reth-v2.11.1-fh3.1
+
+Bumps the SF op-reth fork to upstream `op-reth/v2.11.1` (16 upstream commits on top of
+`op-reth/v2.11.0`).
+
+### Changed
+
+* Merged upstream `op-reth/v2.11.1`. op-reth's offline commands (`init-state`, `stage`,
+  `re-execute`, `prune`, `db`) now drain metrics samples while they run instead of holding them
+  until exit. `op-reth node` and the Firehose output are unchanged, and no fork time changes for
+  OP Mainnet or Unichain; Lagoon stays scheduled for 2027-01-11 16:00:01 UTC.
+* Reth stays on `streamingfast/reth` `op-reth-v2.11.0-fh3.1`, `alloy-evm` on `streamingfast/evm`
+  `v0.39.0-sf` and `firehose-tracer` on 5.5.1. Upstream's OpenSSL update is in its own image only;
+  the StreamingFast image is built on the `firehose-ethereum` image and does not change.
+
 ## op-reth-v2.11.0-fh3.1
 
 Bumps the SF op-reth fork to upstream `op-reth/v2.11.0` (59 upstream commits on top of
